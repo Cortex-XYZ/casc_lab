@@ -1,0 +1,216 @@
+# Yul ETH Escrow Specification
+
+## Status
+
+This document defines the behavior required for the first EVM escrow implemented in
+Yul. It is the reviewable source of truth for the contract, tests, and benchmarks.
+
+The first version intentionally supports one agreement and native ETH. Features such
+as ERC-20 tokens, fees, partial settlement, upgradeability, and oracle conditions are
+out of scope.
+
+## Goals
+
+- Hold an exact amount of ETH until the agreement is released or refunded.
+- Give the buyer and seller a way to dispute a funded agreement.
+- Give a designated arbiter authority to resolve a dispute.
+- Keep the state machine small enough to audit and reproduce in other languages.
+- Expose a conventional EVM ABI so standard clients can call the Yul contract.
+- Establish behavior that can be tested against a readable reference implementation.
+
+## Participants and terms
+
+Each deployed contract represents one escrow agreement with immutable terms:
+
+| Term | Meaning |
+| --- | --- |
+| `buyer` | Creates the agreement, funds it, and may release or reclaim the funds. |
+| `seller` | Receives the funds after a successful release. |
+| `arbiter` | Chooses the recipient after a dispute. |
+| `amount` | The exact amount of ETH required to fund the agreement. |
+| `deadline` | The earliest timestamp at which an undisputed escrow may be refunded. |
+
+The deployment must reject terms where:
+
+- `buyer`, `seller`, or `arbiter` is the zero address;
+- any two participant addresses are equal;
+- `amount` is zero; or
+- `deadline` is not later than the deployment block timestamp.
+
+The buyer is the account that deploys the contract. The seller, arbiter, amount, and
+deadline are supplied as constructor arguments.
+
+## States
+
+| Value | State | Meaning |
+| --- | --- | --- |
+| `0` | `Created` | The agreement exists but has not been funded. |
+| `1` | `Funded` | The exact agreed amount is held by the contract. |
+| `2` | `Disputed` | Settlement is frozen until the arbiter resolves the dispute. |
+| `3` | `Released` | The agreed amount was paid to the seller. This state is terminal. |
+| `4` | `Refunded` | The agreed amount was returned to the buyer. This state is terminal. |
+
+The numeric representation of each state is part of the public ABI. Tests must prevent
+accidental renumbering.
+
+## State transitions
+
+| Operation | Caller | Preconditions | Result |
+| --- | --- | --- | --- |
+| Fund | Buyer | State is `Created`; current time is before the deadline; call value equals `amount`. | State becomes `Funded`. |
+| Release | Buyer | State is `Funded`; call value is zero. | State becomes `Released`; `amount` is sent to the seller. |
+| Open dispute | Buyer or seller | State is `Funded`; current time is before the deadline; call value is zero. | State becomes `Disputed`. |
+| Refund after expiry | Buyer | State is `Funded`; current time is at least the deadline; call value is zero. | State becomes `Refunded`; `amount` is sent to the buyer. |
+| Resolve for seller | Arbiter | State is `Disputed`; call value is zero. | State becomes `Released`; `amount` is sent to the seller. |
+| Resolve for buyer | Arbiter | State is `Disputed`; call value is zero. | State becomes `Refunded`; `amount` is sent to the buyer. |
+
+No transition leaves `Released` or `Refunded`. A dispute does not expire automatically.
+Arbiter availability is therefore an explicit trust and liveness assumption in version
+one.
+
+## External interface
+
+The implementation must expose an ABI equivalent to these operations:
+
+- `fund()` funds the escrow.
+- `release()` releases a funded, undisputed escrow to the seller.
+- `openDispute()` freezes ordinary settlement.
+- `refundAfterExpiry()` refunds an expired, undisputed escrow to the buyer.
+- `resolve(bool releaseToSeller)` resolves a dispute. `true` selects the seller and
+  `false` selects the buyer.
+- `status()` returns the current state.
+- `terms()` returns the buyer, seller, arbiter, amount, and deadline.
+
+The final implementation must publish the function selectors, event topics, constructor
+encoding, return encoding, and error selectors used by the Yul dispatcher.
+
+Calls must use canonical ABI encoding:
+
+- fixed-size calls must have exactly the documented calldata length;
+- a Boolean argument must be encoded as `0` or `1`;
+- unused high bits in encoded addresses must be zero; and
+- every operation except `fund()` must reject a nonzero call value.
+
+Unknown selectors, empty calldata, and direct ETH transfers must revert. ETH can enter
+through `fund()` only, except when another contract forcibly transfers ETH.
+
+## Events
+
+Successful transitions must emit enough information for an off-chain client to rebuild
+the agreement history:
+
+- `EscrowFunded(address indexed buyer, uint256 amount)`
+- `DisputeOpened(address indexed openedBy)`
+- `EscrowReleased(address indexed seller, uint256 amount)`
+- `EscrowRefunded(address indexed buyer, uint256 amount)`
+
+An event must be emitted only when its corresponding transition succeeds.
+
+## Errors
+
+Failures must use custom error selectors rather than revert strings. The implementation
+must distinguish at least these categories:
+
+- unauthorized caller;
+- invalid state;
+- invalid deployment terms;
+- incorrect ETH amount;
+- deadline already passed;
+- deadline not reached;
+- malformed or unknown calldata; and
+- failed ETH transfer.
+
+The implementation may use more specific errors if the additional distinction is useful
+to clients and does not create inconsistent behavior between implementations.
+
+## ETH accounting
+
+The escrow credits exactly `amount` when `fund()` succeeds and pays exactly `amount`
+during settlement. It must not use the contract's entire balance as the credited amount.
+
+An EVM contract can force ETH into the escrow through `SELFDESTRUCT`. Forced ETH must
+not:
+
+- change the agreement state;
+- allow an underfunded `fund()` call;
+- increase either participant's settlement; or
+- make a terminal transition executable again.
+
+Version one does not provide a forced-ETH recovery mechanism. Any balance above the
+credited amount remains locked. This avoids granting an administrative withdrawal power.
+
+## Settlement safety
+
+Before attempting an ETH transfer, the implementation must set the appropriate terminal
+state. If the external call re-enters the escrow, the terminal state must prevent a
+second settlement.
+
+If the ETH transfer fails, the complete operation must revert. EVM revert semantics must
+restore the previous state and discard the event, leaving the authorized participant
+free to retry.
+
+The implementation must not delegate execution to a participant or use `tx.origin` for
+authorization.
+
+## Required invariants
+
+Tests must continuously check these properties:
+
+1. The escrow can move only through a transition listed in this specification.
+2. A terminal state never changes.
+3. At most one successful settlement occurs.
+4. The total credited amount is either held by the escrow or paid once to the selected
+   recipient.
+5. No caller can exercise another participant's authority.
+6. The arbiter can settle only a disputed escrow.
+7. Expiry cannot settle a disputed escrow.
+8. Forced ETH does not change the credited amount or recipient payout.
+9. Reentrancy cannot produce a second payment or event.
+10. A reverted operation changes no state and emits no event.
+
+## Required test groups
+
+- Every valid state transition.
+- Every transition attempted from an invalid state.
+- Every operation called by unauthorized accounts.
+- Funding with zero, insufficient, and excessive ETH.
+- Calls immediately before, at, and after the deadline.
+- Malformed calldata, trailing calldata, unknown selectors, and noncanonical Boolean
+  values.
+- Direct and forced ETH transfers.
+- A seller and buyer that reject ETH.
+- Reentrant seller and buyer contracts.
+- Stateful fuzzing of operation sequences and participants.
+- Gas snapshots for deployment and each successful transition.
+- Runtime and deployment bytecode-size measurements.
+
+## Benchmark rules
+
+Gas comparisons must use the same compiler version, optimizer settings, EVM target,
+test environment, agreement terms, and transaction sequence. Reports must include:
+
+- compiler and tool versions;
+- deployment gas;
+- runtime bytecode size;
+- gas for every successful transition;
+- gas for representative rejected calls; and
+- before-and-after measurements for each claimed optimization.
+
+An optimization is acceptable only when the invariant and differential test suites still
+pass.
+
+## Out of scope for version one
+
+- ERC-20 or other token standards
+- Multiple agreements in one contract
+- Factory or minimal-proxy deployment
+- Partial funding, release, or refund
+- Protocol fees
+- Replaceable participants or arbiter
+- Automatic or permissionless dispute resolution
+- Oracle-dependent settlement
+- Upgradeability
+- Forced-ETH recovery
+
+These features should be proposed separately so their security and gas effects can be
+reviewed independently.
