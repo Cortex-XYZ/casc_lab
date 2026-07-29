@@ -88,7 +88,7 @@ public fun swap<T: key + store, U: key + store>(
     mut escrow: Escrow<T>,
     key: Key,
     locked: Locked<U>,
-    ctx: &TxContext,
+    ctx: &mut TxContext,
 ): T {
     let escrowed = dof::remove<EscrowedObjectKey, T>(&mut escrow.id, EscrowedObjectKey {});
 
@@ -115,7 +115,7 @@ public fun swap<T: key + store, U: key + store>(
 }
 
 /// The `creator` can cancel the escrow and get back the escrowed item
-public fun return_to_sender<T: key + store>(mut escrow: Escrow<T>, ctx: &TxContext): T {
+public fun return_to_sender<T: key + store>(mut escrow: Escrow<T>, ctx: &mut TxContext): T {
     event::emit(EscrowCancelled {
         escrow_id: object::id(&escrow),
     });
