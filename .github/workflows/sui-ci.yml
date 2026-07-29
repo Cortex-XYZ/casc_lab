@@ -25,13 +25,13 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Sui CLI via suiup
+      - name: Install Sui CLI
         run: |
-          curl -sSfL https://raw.githubusercontent.com/MystenLabs/suiup/main/install.sh | sh
-          $HOME/.suiup/bin/suiup install sui@mainnet
-          $HOME/.suiup/bin/suiup switch sui@mainnet
-          sudo ln -sf $HOME/.suiup/bin/sui /usr/local/bin/sui
-          echo "$HOME/.suiup/bin" >> $GITHUB_PATH
+          echo "Downloading precompiled Sui binary..."
+          curl -fsSL "https://github.com/MystenLabs/sui/releases/download/testnet-v1.76.1/sui-testnet-v1.76.1-ubuntu-x86_64.tgz" -o sui.tgz
+          tar -xzf sui.tgz
+          sudo find . -name "sui" -type f -exec mv {} /usr/local/bin/sui \;
+          sudo chmod +x /usr/local/bin/sui
 
       - name: Verify Sui installation
         run: sui --version
