@@ -1,0 +1,151 @@
+/// An escrow for atomic swap of objects using single-owner transactions that
+/// trusts a third party for liveness, but not safety.
+///
+/// Swap via Escrow proceeds in three phases:
+///
+/// 1. Both parties `lock` their objects, getting the `Locked` object and a
+///    `Key`.  Each party can `unlock` their object, to preserve liveness if the
+///    other party stalls before completing the second stage.
+///
+/// 2. Both parties register an `Escrow` object with the custodian, this
+///    requires passing the locked object and its key.  The key is consumed to
+///    unlock the object, but its ID is remembered so the custodian can ensure
+///    the right objects being swapped.  The custodian is trusted to preserve
+///    liveness.
+///
+/// 3. The custodian swaps the locked objects as long as all conditions are met:
+///
+///    - The sender of one Escrow is the recipient of the other and vice versa.
+///      If this is not true, the custodian has incorrectly paired together this
+///      swap.
+///
+///    - The key of the desired object (`exchange_key`) matches the key the
+///      other object was locked with (`escrowed_key`) and vice versa.
+
+///      If this is not true, it means the wrong objects are being swapped,
+///      either because the custodian paired the wrong escrows together, or
+///      because one of the parties tampered with their object after locking it.
+///
+///      The key in question is the ID of the `Key` object that unlocked the
+///      `Locked` object that the respective objects resided in immediately
+///      before being sent to the custodian.
+module escrow::owned;
+
+use escrow::lock::{Locked, Key};
+
+/// An object held in escrow
+public struct Escrow<T: key + store> has key {
+    id: UID,
+    /// Owner of `escrowed`
+    sender: address,
+    /// Intended recipient
+    recipient: address,
+    /// The ID of the key that opens the lock on the object sender wants
+    /// from recipient.
+    exchange_key: ID,
+    /// The ID of the key that locked the escrowed object, before it was
+    /// escrowed.
+    escrowed_key: ID,
+    /// The escrowed object.
+    escrowed: T,
+}
+
+// === Error codes ===
+
+/// The `sender` and `recipient` of the two escrowed objects do not match
+const EMismatchedSenderRecipient: u64 = 0;
+
+/// The `exchange_key` fields of the two escrowed objects do not match
+const EMismatchedExchangeObject: u64 = 1;
+
+// === Public Functions ===
+
+/// `ctx.sender()` requests a swap with `recipient` of a locked
+/// object `locked` in exchange for an object referred to by `exchange_key`.
+/// The swap is performed by a third-party, `custodian`, that is trusted to
+/// maintain liveness, but not safety (the only actions they can perform are
+/// to successfully progress the swap).
+///
+/// `locked` will be unlocked with its corresponding `key` before being sent
+/// to the custodian, but the underlying object is still not accessible
+/// until after the swap has executed successfully, or the custodian returns
+/// the object.
+///
+/// `exchange_key` is the ID of a `Key` that unlocks the sender's desired
+/// object.  Gating the swap on the key ensures that it will not succeed if
+/// the desired object is tampered with after the sender's object is held in
+/// escrow, because the recipient would have to consume the key to tamper
+/// with the object, and if they re-locked the object it would be protected
+/// by a different, incompatible key.
+public fun create<T: key + store>(
+    key: Key,
+    locked: Locked<T>,
+    exchange_key: ID,
+    recipient: address,
+    custodian: address,
+    ctx: &mut TxContext,
+) {
+    let escrow = Escrow {
+        id: object::new(ctx),
+        sender: ctx.sender(),
+        recipient,
+        exchange_key,
+        escrowed_key: object::id(&key),
+        escrowed: locked.unlock(key),
+    };
+
+    transfer::transfer(escrow, custodian);
+}
+
+/// Function for custodian (trusted third-party) to perform a swap between
+/// two parties.  Fails if their senders and recipients do not match, or if
+/// their respective desired objects do not match.
+public fun swap<T: key + store, U: key + store>(obj1: Escrow<T>, obj2: Escrow<U>) {
+    let Escrow {
+        id: id1,
+        sender: sender1,
+        recipient: recipient1,
+        exchange_key: exchange_key1,
+        escrowed_key: escrowed_key1,
+        escrowed: escrowed1,
+    } = obj1;
+
+    let Escrow {
+        id: id2,
+        sender: sender2,
+        recipient: recipient2,
+        exchange_key: exchange_key2,
+        escrowed_key: escrowed_key2,
+        escrowed: escrowed2,
+    } = obj2;
+    id1.delete();
+    id2.delete();
+
+    // Make sure the sender and recipient match each other
+    assert!(sender1 == recipient2, EMismatchedSenderRecipient);
+    assert!(sender2 == recipient1, EMismatchedSenderRecipient);
+
+    // Make sure the objects match each other and haven't been modified
+    // (they remain locked).
+    assert!(escrowed_key1 == exchange_key2, EMismatchedExchangeObject);
+    assert!(escrowed_key2 == exchange_key1, EMismatchedExchangeObject);
+
+    // Do the actual swap
+    transfer::public_transfer(escrowed1, recipient1);
+    transfer::public_transfer(escrowed2, recipient2);
+}
+
+/// The custodian can always return an escrowed object to its original
+/// owner.
+public fun return_to_sender<T: key + store>(obj: Escrow<T>) {
+    let Escrow {
+        id,
+        sender,
+        recipient: _,
+        exchange_key: _,
+        escrowed_key: _,
+        escrowed,
+    } = obj;
+    id.delete();
+    transfer::public_transfer(escrowed, sender);
+}
