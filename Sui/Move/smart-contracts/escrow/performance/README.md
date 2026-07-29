@@ -1,6 +1,6 @@
 # Escrow Performance Benchmarks (Sui Move)
 
-Automated gas profile benchmark report generated on **2026-07-29 13:29:01 UTC**.
+Automated gas profile benchmark report generated on **2026-07-29 14:16:21 UTC**.
 
 ## Environment & Tooling
 * **Compiler / Toolchain**: `sui 1.73.0-homebrew`
@@ -16,30 +16,30 @@ INCLUDING DEPENDENCY MoveStdlib
 INCLUDING DEPENDENCY Sui
 BUILDING escrow
 Running Move unit tests
-[ PASS    ] escrow::owned_tests::test_mismatch_object
-[ PASS    ] escrow::owned_tests::test_mismatch_sender
-[ PASS    ] escrow::owned_tests::test_object_tamper
-[ PASS    ] escrow::owned_tests::test_return_to_sender
-[ PASS    ] escrow::owned_tests::test_successful_swap
-[ PASS    ] escrow::lock_tests::test_lock_key_mismatch
-[ PASS    ] escrow::lock_tests::test_lock_unlock
 [ PASS    ] escrow::shared_tests::test_mismatch_object
+[ PASS    ] escrow::lock_tests::test_lock_key_mismatch
+[ PASS    ] escrow::owned_tests::test_mismatch_object
+[ PASS    ] escrow::lock_tests::test_lock_unlock
 [ PASS    ] escrow::shared_tests::test_mismatch_sender
+[ PASS    ] escrow::owned_tests::test_mismatch_sender
 [ PASS    ] escrow::shared_tests::test_object_tamper
 [ PASS    ] escrow::shared_tests::test_return_to_sender
+[ PASS    ] escrow::owned_tests::test_object_tamper
+[ PASS    ] escrow::owned_tests::test_return_to_sender
 [ PASS    ] escrow::shared_tests::test_return_to_sender_failed_swap
 [ PASS    ] escrow::shared_tests::test_successful_swap
+[ PASS    ] escrow::owned_tests::test_successful_swap
 
 Test Statistics:
 
 ┌─────────────────────────────────────────────────────────┬────────────┬───────────────────────────┐
 │                        Test Name                        │    Time    │         Gas Used          │
 ├─────────────────────────────────────────────────────────┼────────────┼───────────────────────────┤
-│ escrow::lock_tests::test_lock_key_mismatch              │   0.263    │      49999995000022       │
+│ escrow::lock_tests::test_lock_key_mismatch              │   0.260    │      49999995000022       │
 ├─────────────────────────────────────────────────────────┼────────────┼───────────────────────────┤
 │ escrow::lock_tests::test_lock_unlock                    │   0.000    │      49999995000016       │
 ├─────────────────────────────────────────────────────────┼────────────┼───────────────────────────┤
-│ escrow::owned_tests::test_mismatch_object               │   0.256    │      49999995000046       │
+│ escrow::owned_tests::test_mismatch_object               │   0.260    │      49999995000046       │
 ├─────────────────────────────────────────────────────────┼────────────┼───────────────────────────┤
 │ escrow::owned_tests::test_mismatch_sender               │   0.001    │      49999995000046       │
 ├─────────────────────────────────────────────────────────┼────────────┼───────────────────────────┤
@@ -49,7 +49,7 @@ Test Statistics:
 ├─────────────────────────────────────────────────────────┼────────────┼───────────────────────────┤
 │ escrow::owned_tests::test_successful_swap               │   0.001    │      49999995000050       │
 ├─────────────────────────────────────────────────────────┼────────────┼───────────────────────────┤
-│ escrow::shared_tests::test_mismatch_object              │   0.264    │      49999995000033       │
+│ escrow::shared_tests::test_mismatch_object              │   0.260    │      49999995000033       │
 ├─────────────────────────────────────────────────────────┼────────────┼───────────────────────────┤
 │ escrow::shared_tests::test_mismatch_sender              │   0.000    │      49999995000032       │
 ├─────────────────────────────────────────────────────────┼────────────┼───────────────────────────┤
@@ -59,7 +59,7 @@ Test Statistics:
 ├─────────────────────────────────────────────────────────┼────────────┼───────────────────────────┤
 │ escrow::shared_tests::test_return_to_sender_failed_swap │   0.000    │      49999995000035       │
 ├─────────────────────────────────────────────────────────┼────────────┼───────────────────────────┤
-│ escrow::shared_tests::test_successful_swap              │   0.000    │      49999995000042       │
+│ escrow::shared_tests::test_successful_swap              │   0.001    │      49999995000042       │
 └─────────────────────────────────────────────────────────┴────────────┴───────────────────────────┘
 
 Test result: OK. Total tests: 13; passed: 13; failed: 0
@@ -80,10 +80,10 @@ Test result: OK. Total tests: 13; passed: 13; failed: 0
 
 Anyone can verify these numbers or update the benchmark report locally using any of the following 3 commands:
 
-### Option 1: From the Package Directory (`contract/escrow/`)
+### Option 1: From the Package Directory (`contract/`)
 ```bash
-bash ../../performance/benchmark.sh
-# or: ../../performance/benchmark.sh
+bash ../performance/benchmark.sh
+# or: ../performance/benchmark.sh
 ```
 
 ### Option 2: From the Performance Directory (`performance/`)

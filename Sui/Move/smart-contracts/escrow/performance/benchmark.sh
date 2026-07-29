@@ -2,7 +2,7 @@
 
 # Directories
 PERF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PACKAGE_DIR="${PERF_DIR}/../contract/escrow"
+PACKAGE_DIR="${PERF_DIR}/../contract"
 PERF_README="${PERF_DIR}/README.md"
 
 echo "=================================================="
@@ -50,10 +50,10 @@ ${TEST_OUTPUT}
 
 Anyone can verify these numbers or update the benchmark report locally using any of the following 3 commands:
 
-### Option 1: From the Package Directory (\`contract/escrow/\`)
+### Option 1: From the Package Directory (\`contract/\`)
 \`\`\`bash
-bash ../../performance/benchmark.sh
-# or: ../../performance/benchmark.sh
+bash ../performance/benchmark.sh
+# or: ../performance/benchmark.sh
 \`\`\`
 
 ### Option 2: From the Performance Directory (\`performance/\`)

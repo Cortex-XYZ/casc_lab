@@ -19,7 +19,7 @@ jobs:
 
     defaults:
       run:
-        working-directory: Sui/Move/smart-contracts/escrow/contract/escrow
+        working-directory: Sui/Move/smart-contracts/escrow/contract
 
     steps:
       - name: Checkout repository
