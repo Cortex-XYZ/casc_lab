@@ -1,0 +1,8 @@
+[package]
+name = "escrow"
+edition = "2024.beta"
+
+[dependencies]
+
+[environments]
+local = "786400e0"

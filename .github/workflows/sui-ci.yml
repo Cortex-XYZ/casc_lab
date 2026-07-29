@@ -1,0 +1,55 @@
+name: Sui Move CI
+
+on:
+  push:
+    branches: [ main, "feat/**" ]
+    paths:
+      - 'Sui/Move/**'
+      - '.github/workflows/sui-ci.yml'
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'Sui/Move/**'
+      - '.github/workflows/sui-ci.yml'
+
+jobs:
+  sui-ci:
+    name: Build, Test, Lint & Coverage (Sui Move)
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: Sui/Move/smart-contracts/escrow/contract
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Sui CLI
+        run: |
+          echo "Downloading precompiled Sui binary..."
+          curl -fsSL "https://github.com/MystenLabs/sui/releases/download/testnet-v1.76.1/sui-testnet-v1.76.1-ubuntu-x86_64.tgz" -o sui.tgz
+          tar -xzf sui.tgz
+          sudo find . -name "sui" -type f -exec mv {} /usr/local/bin/sui \;
+          sudo chmod +x /usr/local/bin/sui
+
+      - name: Verify Sui installation
+        run: sui --version
+
+      - name: 1. Build Package & Enforce Linter
+        run: sui move build --lint --warnings-are-errors
+
+      - name: 2. Run Unit Tests
+        run: sui move test
+
+      - name: 3. Code Coverage Summary
+        run: |
+          sui move test --coverage
+          sui move coverage summary
+
+      - name: 4. Gas & Computation Units Benchmarks
+        run: |
+          echo "### 📊 Sui Move Gas & Computation Units Benchmarks" >> $GITHUB_STEP_SUMMARY
+          echo '```text' >> $GITHUB_STEP_SUMMARY
+          sui move test --statistics >> $GITHUB_STEP_SUMMARY 2>&1
+          echo '```' >> $GITHUB_STEP_SUMMARY

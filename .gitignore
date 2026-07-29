@@ -1,0 +1,5 @@
+# Agent skills
+.agents/
+.claude/
+agent/
+skills-lock.json
