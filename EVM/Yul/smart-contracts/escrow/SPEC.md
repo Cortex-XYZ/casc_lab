@@ -40,6 +40,67 @@ The deployment must reject terms where:
 The buyer is the account that deploys the contract. The seller, arbiter, amount, and
 deadline are supplied as constructor arguments.
 
+## Immutable-terms milestone
+
+The current implementation establishes the agreement terms but does not yet accept
+funding or perform state transitions. It exposes `status()` and `terms()` only, and
+`status()` always returns `Created` (`0`).
+
+### Constructor encoding
+
+The Yul object has no Solidity-generated constructor wrapper. A deployment client must
+append exactly four ABI-encoded 32-byte words to the compiled creation bytecode:
+
+| Byte range | Value | ABI type |
+| --- | --- | --- |
+| `0x00..0x1f` | seller | `address` |
+| `0x20..0x3f` | arbiter | `address` |
+| `0x40..0x5f` | amount | `uint256` |
+| `0x60..0x7f` | deadline | `uint256` |
+
+For example, a Solidity deployment helper can construct the complete init code as:
+
+```solidity
+bytes memory initCode = bytes.concat(
+    compiledYulCreationCode,
+    abi.encode(seller, arbiter, amount, deadline)
+);
+```
+
+The creation code uses its caller as the buyer. It rejects deployment value, missing or
+trailing constructor bytes, noncanonical address words, zero participant addresses,
+duplicate participants, a zero amount, and a deadline that is not strictly later than
+the deployment timestamp.
+
+Validation occurs in that order so a malformed deployment always reports the same
+error. After validation, the constructor copies the runtime code into memory and uses
+Yul's `setimmutable` instruction to patch buyer, seller, arbiter, amount, and deadline
+into that copy. Runtime reads use `loadimmutable`; the terms do not occupy EVM storage.
+
+### Current ABI
+
+| Signature | Selector | Return encoding |
+| --- | --- | --- |
+| `status()` | `0x200d2ed2` | One ABI word containing `uint8(0)` |
+| `terms()` | `0xd5025625` | Five ABI words: buyer, seller, arbiter, amount, deadline |
+
+Both functions require exactly four calldata bytes and reject ETH.
+
+### Current custom errors
+
+All current errors take no arguments, so revert data is exactly the four-byte selector.
+
+| Error | Selector | Used when |
+| --- | --- | --- |
+| `UnexpectedValue()` | `0x123146a6` | Deployment or a read-only call receives ETH |
+| `InvalidConstructorData()` | `0x8ff23bd4` | Constructor length or address encoding is invalid |
+| `ZeroAddress()` | `0xd92e233d` | Seller or arbiter is the zero address |
+| `DuplicateParticipant()` | `0xfbae8805` | Two participant roles use the same address |
+| `ZeroAmount()` | `0x1f2a2005` | Amount is zero |
+| `InvalidDeadline()` | `0x769d11e4` | Deadline is current or past |
+| `InvalidCalldata()` | `0x8129bbcd` | Runtime calldata is not exactly four bytes |
+| `UnknownSelector()` | `0xdc66f673` | A four-byte selector is not supported |
+
 ## States
 
 | Value | State | Meaning |
