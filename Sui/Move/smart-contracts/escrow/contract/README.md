@@ -199,6 +199,65 @@ public fun swap<T: key + store, U: key + store>(
 
 ---
 
+## Localnet Setup & Package Deployment Guide
+
+Follow these step-by-step instructions to set up a local network node, fund your local wallet, build/test, and publish the Move escrow package.
+
+### Step 1: Start Sui Localnet
+In your first terminal window, start a clean local validator node:
+
+```bash
+sui start --with-faucet --force-regenesis
+```
+*Leave this terminal window running as your local network server.*
+
+### Step 2: Switch CLI Environment & Fund Address
+In a **second terminal window**:
+
+```bash
+# 1. Switch active environment to local
+sui client switch --env local
+
+# 2. Get local SUI gas tokens from the faucet
+sui client faucet
+
+# 3. Check your active wallet balance
+sui client balance
+```
+
+### Step 3: Build & Test Move Package
+Navigate to the contract package directory:
+
+```bash
+cd Sui/Move/smart-contracts/escrow/contract
+
+# Build package with strict linter checks
+sui move build --lint --warnings-are-errors
+
+# Run unit test suite (13 passing tests)
+sui move test
+```
+
+### Step 4: Publish Package to Localnet
+Deploy the package to your running local node:
+
+```bash
+sui client publish
+```
+
+Sui CLI automatically deploys `lock`, `owned`, and `shared` modules, creates your `UpgradeCap`, and records the deployment details in `Published.toml`.
+
+### Step 5: Inspect Deployed Package & Interact
+```bash
+# Query the published package details on localnet
+sui client object <PACKAGE_ID>
+
+# Query your Upgrade Capability
+sui client object <UPGRADE_CAP_ID>
+```
+
+---
+
 ## How Each Piece Comes Together
 
 1. **Locking Mechanism**: The `lock` module decouples an asset's storage footprint from its trade rights by issuing a `Key`. The asset remains safe in `Locked<T>` until the `Key` is presented (`locked.key == object::id(&key)`).
