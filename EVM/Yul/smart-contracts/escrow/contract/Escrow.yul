@@ -80,10 +80,11 @@ object "Escrow" {
 
     // The inner object is runtime code. This stage exposes:
     //
+    //     fund()
     //     status() -> uint8
     //     terms()  -> (address, address, address, uint256, uint256)
     //
-    // Created is state 0. Storage-backed state transitions are added separately.
+    // State is stored in slot 0: Created is 0 and Funded is 1.
     object "EscrowRuntime" {
         code {
             function revertWith(selector) {
@@ -91,14 +92,20 @@ object "Escrow" {
                 revert(0, 4)
             }
 
-            // Read-only escrow calls are not payable.
-            if callvalue() {
-                // UnexpectedValue()
-                revertWith(0x123146a6)
+            // A direct ETH transfer has no selector. Keep its error distinct from
+            // other malformed calldata even though fund() is payable.
+            if iszero(calldatasize()) {
+                if callvalue() {
+                    // UnexpectedValue()
+                    revertWith(0x123146a6)
+                }
+
+                // InvalidCalldata()
+                revertWith(0x8129bbcd)
             }
 
-            // Both functions take no arguments, so canonical calldata is exactly
-            // one four-byte selector.
+            // All current functions take no arguments, so canonical calldata is
+            // exactly one four-byte selector.
             if iszero(eq(calldatasize(), 4)) {
                 // InvalidCalldata()
                 revertWith(0x8129bbcd)
@@ -107,24 +114,66 @@ object "Escrow" {
             let selector := shr(224, calldataload(0))
 
             switch selector
-            // bytes4(keccak256("status()"))
-            case 0x200d2ed2 {
-                // ABI values occupy a complete 32-byte word. State 0 is Created.
-                mstore(0, 0)
-                return(0, 32)
-            }
-            // bytes4(keccak256("terms()"))
-            case 0xd5025625 {
-                mstore(0, loadimmutable("buyer"))
-                mstore(0x20, loadimmutable("seller"))
-                mstore(0x40, loadimmutable("arbiter"))
-                mstore(0x60, loadimmutable("amount"))
-                mstore(0x80, loadimmutable("deadline"))
-                return(0, 0xa0)
+            // bytes4(keccak256("fund()"))
+            case 0xb60d4288 {
+                if iszero(eq(caller(), loadimmutable("buyer"))) {
+                    // Unauthorized()
+                    revertWith(0x82b42900)
+                }
+
+                if sload(0) {
+                    // InvalidState()
+                    revertWith(0xbaf3f0f7)
+                }
+
+                if iszero(lt(timestamp(), loadimmutable("deadline"))) {
+                    // DeadlinePassed()
+                    revertWith(0x70f65caa)
+                }
+
+                if iszero(eq(callvalue(), loadimmutable("amount"))) {
+                    // IncorrectAmount()
+                    revertWith(0x69640e72)
+                }
+
+                // Commit the transition before publishing it to observers.
+                sstore(0, 1)
+                mstore(0, loadimmutable("amount"))
+                log2(
+                    0,
+                    0x20,
+                    0x511c3b325f63024e6754176648b89f4bab878b1712366d9bf3729c501dcbad79,
+                    loadimmutable("buyer")
+                )
+                return(0, 0)
             }
             default {
-                // UnknownSelector()
-                revertWith(0xdc66f673)
+                // Every operation other than fund() rejects ETH.
+                if callvalue() {
+                    // UnexpectedValue()
+                    revertWith(0x123146a6)
+                }
+
+                switch selector
+                // bytes4(keccak256("status()"))
+                case 0x200d2ed2 {
+                    // ABI values occupy a complete 32-byte word.
+                    mstore(0, sload(0))
+                    return(0, 32)
+                }
+                // bytes4(keccak256("terms()"))
+                case 0xd5025625 {
+                    mstore(0, loadimmutable("buyer"))
+                    mstore(0x20, loadimmutable("seller"))
+                    mstore(0x40, loadimmutable("arbiter"))
+                    mstore(0x60, loadimmutable("amount"))
+                    mstore(0x80, loadimmutable("deadline"))
+                    return(0, 0xa0)
+                }
+                default {
+                    // UnknownSelector()
+                    revertWith(0xdc66f673)
+                }
             }
         }
     }

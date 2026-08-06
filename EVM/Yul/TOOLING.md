@@ -75,25 +75,24 @@ bytes. The tests do not replace the Yul implementation with a Solidity contract.
 
 A deployed EVM contract has two related programs:
 
-1. **Creation code** runs once during deployment. Its returned bytes become the code
-   stored at the new contract address.
-2. **Runtime code** handles every later call to that address.
+1. **Creation code** validates the appended constructor words, patches the immutable
+   agreement terms into a runtime copy, and returns that runtime during deployment.
+2. **Runtime code** handles `fund()`, `status()`, and `terms()` calls.
 
-`Escrow.yul` expresses both programs with Yul object notation. Its outer object copies
-and returns the inner runtime object. The runtime object currently implements only the
-read-only `status()` foundation needed to prove deployment, ABI dispatch, and return
-encoding.
+The runtime stores only its state number in storage slot `0`. Buyer, seller, arbiter,
+amount, and deadline remain embedded in deployed bytecode through Yul `setimmutable`
+and `loadimmutable` operations.
 
-## Foundation scope
+## Funding milestone
 
-The foundation intentionally does not accept deposits or write storage yet. It proves
-that:
+The current implementation proves that:
 
-- the standalone Yul source compiles;
-- its creation code deploys successfully;
-- the runtime recognizes an exact four-byte `status()` call;
-- the return value uses standard 32-byte ABI encoding; and
-- malformed, unknown, empty, and value-bearing calls revert.
+- standalone Yul compiles and deploys with immutable agreement terms;
+- only the buyer can call `fund()` successfully;
+- funding requires exactly the immutable amount and a timestamp before the deadline;
+- successful funding changes state from `Created` to `Funded` and emits the funded event;
+- direct ETH transfers and malformed, unknown, or value-bearing read-only calls revert;
+- forced ETH does not change state or the credited funding amount; and
+- the Solidity harness deploys and tests the raw bytecode from `out/Escrow.bin`.
 
-Escrow storage and state transitions should be added only after this foundation is
-reviewed.
+Release, refund, dispute resolution, and outbound ETH transfers are separate milestones.

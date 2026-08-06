@@ -1,5 +1,5 @@
 [profile.default]
-src = "smart-contracts/escrow/contract"
+src = "src"
 test = "smart-contracts/escrow/tests"
 out = "out"
 cache_path = "cache"
