@@ -40,11 +40,11 @@ The deployment must reject terms where:
 The buyer is the account that deploys the contract. The seller, arbiter, amount, and
 deadline are supplied as constructor arguments.
 
-## Immutable-terms milestone
+## Funding milestone
 
-The current implementation establishes the agreement terms but does not yet accept
-funding or perform state transitions. It exposes `status()` and `terms()` only, and
-`status()` always returns `Created` (`0`).
+The current implementation establishes immutable agreement terms and supports the
+first state transition: the buyer can fund a `Created` escrow before its deadline.
+Release, refund, and dispute transitions remain intentionally unimplemented.
 
 ### Constructor encoding
 
@@ -79,12 +79,13 @@ into that copy. Runtime reads use `loadimmutable`; the terms do not occupy EVM s
 
 ### Current ABI
 
-| Signature | Selector | Return encoding |
+| Signature | Selector | Behavior or return encoding |
 | --- | --- | --- |
-| `status()` | `0x200d2ed2` | One ABI word containing `uint8(0)` |
+| `fund()` | `0xb60d4288` | Buyer deposits exactly `amount`; returns no data |
+| `status()` | `0x200d2ed2` | One ABI word containing the current `uint8` state |
 | `terms()` | `0xd5025625` | Five ABI words: buyer, seller, arbiter, amount, deadline |
 
-Both functions require exactly four calldata bytes and reject ETH.
+All three functions require exactly four calldata bytes. Only `fund()` accepts ETH.
 
 ### Current custom errors
 
@@ -100,6 +101,10 @@ All current errors take no arguments, so revert data is exactly the four-byte se
 | `InvalidDeadline()` | `0x769d11e4` | Deadline is current or past |
 | `InvalidCalldata()` | `0x8129bbcd` | Runtime calldata is not exactly four bytes |
 | `UnknownSelector()` | `0xdc66f673` | A four-byte selector is not supported |
+| `Unauthorized()` | `0x82b42900` | A caller other than the buyer attempts to fund |
+| `InvalidState()` | `0xbaf3f0f7` | Funding is attempted after leaving `Created` |
+| `IncorrectAmount()` | `0x69640e72` | Funding value does not equal the immutable amount |
+| `DeadlinePassed()` | `0x70f65caa` | Funding is attempted at or after the deadline |
 
 ## States
 
@@ -110,6 +115,11 @@ All current errors take no arguments, so revert data is exactly the four-byte se
 | `2` | `Disputed` | Settlement is frozen until the arbiter resolves the dispute. |
 | `3` | `Released` | The agreed amount was paid to the seller. This state is terminal. |
 | `4` | `Refunded` | The agreed amount was returned to the buyer. This state is terminal. |
+
+The runtime stores the current state in storage slot `0`. New storage is zero-initialized,
+so deployment begins in `Created`. A successful `fund()` writes `Funded` before emitting
+`EscrowFunded(address indexed buyer, uint256 amount)`, whose topic is
+`0x511c3b325f63024e6754176648b89f4bab878b1712366d9bf3729c501dcbad79`.
 
 The numeric representation of each state is part of the public ABI. Tests must prevent
 accidental renumbering.
