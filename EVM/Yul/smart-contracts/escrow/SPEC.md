@@ -40,11 +40,12 @@ The deployment must reject terms where:
 The buyer is the account that deploys the contract. The seller, arbiter, amount, and
 deadline are supplied as constructor arguments.
 
-## Funding milestone
+## Ordinary settlement milestone
 
-The current implementation establishes immutable agreement terms and supports the
-first state transition: the buyer can fund a `Created` escrow before its deadline.
-Release, refund, and dispute transitions remain intentionally unimplemented.
+The current implementation establishes immutable agreement terms, accepts exact
+buyer funding, and supports both undisputed settlement paths. The buyer may release a
+funded escrow to the seller at any time or reclaim it at or after the deadline. Dispute
+transitions remain intentionally unimplemented.
 
 ### Constructor encoding
 
@@ -82,10 +83,12 @@ into that copy. Runtime reads use `loadimmutable`; the terms do not occupy EVM s
 | Signature | Selector | Behavior or return encoding |
 | --- | --- | --- |
 | `fund()` | `0xb60d4288` | Buyer deposits exactly `amount`; returns no data |
+| `release()` | `0x86d1a69f` | Pays exactly `amount` to seller; returns no data |
+| `refundAfterExpiry()` | `0xea44ea80` | Pays exactly `amount` to buyer; returns no data |
 | `status()` | `0x200d2ed2` | One ABI word containing the current `uint8` state |
 | `terms()` | `0xd5025625` | Five ABI words: buyer, seller, arbiter, amount, deadline |
 
-All three functions require exactly four calldata bytes. Only `fund()` accepts ETH.
+All five functions require exactly four calldata bytes. Only `fund()` accepts ETH.
 
 ### Current custom errors
 
@@ -101,10 +104,12 @@ All current errors take no arguments, so revert data is exactly the four-byte se
 | `InvalidDeadline()` | `0x769d11e4` | Deadline is current or past |
 | `InvalidCalldata()` | `0x8129bbcd` | Runtime calldata is not exactly four bytes |
 | `UnknownSelector()` | `0xdc66f673` | A four-byte selector is not supported |
-| `Unauthorized()` | `0x82b42900` | A caller other than the buyer attempts to fund |
-| `InvalidState()` | `0xbaf3f0f7` | Funding is attempted after leaving `Created` |
+| `Unauthorized()` | `0x82b42900` | A caller lacks authority for the requested transition |
+| `InvalidState()` | `0xbaf3f0f7` | The transition is unavailable from the current state |
 | `IncorrectAmount()` | `0x69640e72` | Funding value does not equal the immutable amount |
 | `DeadlinePassed()` | `0x70f65caa` | Funding is attempted at or after the deadline |
+| `DeadlineNotReached()` | `0x66ec4ee6` | Refund is attempted before the deadline |
+| `TransferFailed()` | `0x90b8ec18` | The seller or buyer rejects the settlement payment |
 
 ## States
 
@@ -117,9 +122,9 @@ All current errors take no arguments, so revert data is exactly the four-byte se
 | `4` | `Refunded` | The agreed amount was returned to the buyer. This state is terminal. |
 
 The runtime stores the current state in storage slot `0`. New storage is zero-initialized,
-so deployment begins in `Created`. A successful `fund()` writes `Funded` before emitting
-`EscrowFunded(address indexed buyer, uint256 amount)`, whose topic is
-`0x511c3b325f63024e6754176648b89f4bab878b1712366d9bf3729c501dcbad79`.
+so deployment begins in `Created`. Each successful transition writes its new state
+before emitting the corresponding event. Release and refund write terminal state before
+the external payment; a failed payment reverts the write and discards the event.
 
 The numeric representation of each state is part of the public ABI. Tests must prevent
 accidental renumbering.
@@ -174,6 +179,14 @@ the agreement history:
 - `DisputeOpened(address indexed openedBy)`
 - `EscrowReleased(address indexed seller, uint256 amount)`
 - `EscrowRefunded(address indexed buyer, uint256 amount)`
+
+The implemented event topics are:
+
+| Event | Topic |
+| --- | --- |
+| `EscrowFunded(address,uint256)` | `0x511c3b325f63024e6754176648b89f4bab878b1712366d9bf3729c501dcbad79` |
+| `EscrowReleased(address,uint256)` | `0xe327b247066bdf32cf2493778e3fce4339b69c1e379a3b0dc780779bf67fe155` |
+| `EscrowRefunded(address,uint256)` | `0x894ce7cc354d2a39de53f8dab6b0ad8c5ac65641e68aa2154fdb88bcc387e3dd` |
 
 An event must be emitted only when its corresponding transition succeeds.
 

@@ -2,12 +2,20 @@
 pragma solidity 0.8.36;
 
 interface Vm {
+    struct Log {
+        bytes32[] topics;
+        bytes data;
+        address emitter;
+    }
+
     function assume(bool condition) external;
     function deal(address account, uint256 newBalance) external;
     function expectEmit(bool checkTopic1, bool checkTopic2, bool checkTopic3, bool checkData, address emitter) external;
+    function getRecordedLogs() external returns (Log[] memory logs);
     function parseBytes(string calldata value) external pure returns (bytes memory);
     function prank(address messageSender) external;
     function readFile(string calldata path) external view returns (string memory);
+    function recordLogs() external;
     function warp(uint256 newTimestamp) external;
 }
 
@@ -19,10 +27,121 @@ contract ForceEther {
     }
 }
 
+contract BuyerActor {
+    bytes4 private constant FUND_SELECTOR = 0xb60d4288;
+    bytes4 private constant RELEASE_SELECTOR = 0x86d1a69f;
+    bytes4 private constant REFUND_SELECTOR = 0xea44ea80;
+
+    address public escrow;
+    uint256 public amount;
+    bool public rejectPayment;
+    bool public reenterRefund;
+    bool public reentrySucceeded;
+    bytes4 public reentryError;
+    uint256 public receiveCount;
+
+    function deploy(bytes memory creationCode, address seller, address arbiter, uint256 escrowAmount, uint256 deadline)
+        external
+        returns (address deployed)
+    {
+        bytes memory initCode = bytes.concat(creationCode, abi.encode(seller, arbiter, escrowAmount, deadline));
+
+        assembly ("memory-safe") {
+            deployed := create(0, add(initCode, 0x20), mload(initCode))
+        }
+
+        require(deployed != address(0), "actor deployment failed");
+        escrow = deployed;
+        amount = escrowAmount;
+    }
+
+    function fund() external {
+        _execute(FUND_SELECTOR, amount);
+    }
+
+    function release() external {
+        _execute(RELEASE_SELECTOR, 0);
+    }
+
+    function refundAfterExpiry() external {
+        _execute(REFUND_SELECTOR, 0);
+    }
+
+    function reenterRelease() external {
+        _attempt(RELEASE_SELECTOR);
+    }
+
+    function setRejectPayment(bool shouldReject) external {
+        rejectPayment = shouldReject;
+    }
+
+    function setReenterRefund(bool shouldReenter) external {
+        reenterRefund = shouldReenter;
+    }
+
+    receive() external payable {
+        if (rejectPayment) revert("buyer rejects ETH");
+
+        receiveCount++;
+        if (reenterRefund) {
+            reenterRefund = false;
+            _attempt(REFUND_SELECTOR);
+        }
+    }
+
+    function _execute(bytes4 selector, uint256 value) private {
+        (bool success, bytes memory returnData) = escrow.call{value: value}(abi.encodePacked(selector));
+        if (!success) {
+            assembly ("memory-safe") {
+                revert(add(returnData, 0x20), mload(returnData))
+            }
+        }
+        require(returnData.length == 0, "unexpected return data");
+    }
+
+    function _attempt(bytes4 selector) private {
+        bytes memory returnData;
+        (reentrySucceeded, returnData) = escrow.call(abi.encodePacked(selector));
+        reentryError = bytes4(0);
+        if (returnData.length >= 4) {
+            bytes4 errorSelector;
+            assembly ("memory-safe") {
+                errorSelector := mload(add(returnData, 0x20))
+            }
+            reentryError = errorSelector;
+        }
+    }
+}
+
+contract SellerActor {
+    BuyerActor public buyer;
+    bool public rejectPayment;
+    bool public reenterRelease;
+    uint256 public receiveCount;
+
+    function configure(BuyerActor buyerActor, bool shouldReject, bool shouldReenter) external {
+        buyer = buyerActor;
+        rejectPayment = shouldReject;
+        reenterRelease = shouldReenter;
+    }
+
+    receive() external payable {
+        if (rejectPayment) revert("seller rejects ETH");
+
+        receiveCount++;
+        if (reenterRelease) {
+            reenterRelease = false;
+            buyer.reenterRelease();
+        }
+    }
+}
+
 contract EscrowFoundationTest {
     Vm private constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
 
     bytes4 private constant FUND_SELECTOR = 0xb60d4288;
+    bytes4 private constant RELEASE_SELECTOR = 0x86d1a69f;
+    bytes4 private constant REFUND_SELECTOR = 0xea44ea80;
     bytes4 private constant STATUS_SELECTOR = 0x200d2ed2;
     bytes4 private constant TERMS_SELECTOR = 0xd5025625;
 
@@ -38,6 +157,8 @@ contract EscrowFoundationTest {
     bytes4 private constant INVALID_STATE = 0xbaf3f0f7;
     bytes4 private constant INCORRECT_AMOUNT = 0x69640e72;
     bytes4 private constant DEADLINE_PASSED = 0x70f65caa;
+    bytes4 private constant DEADLINE_NOT_REACHED = 0x66ec4ee6;
+    bytes4 private constant TRANSFER_FAILED = 0x90b8ec18;
 
     address private constant SELLER = address(0xA11CE);
     address private constant ARBITER = address(0xB0B);
@@ -48,6 +169,10 @@ contract EscrowFoundationTest {
     uint256 private deadline;
 
     event EscrowFunded(address indexed buyer, uint256 amount);
+    event EscrowReleased(address indexed seller, uint256 amount);
+    event EscrowRefunded(address indexed buyer, uint256 amount);
+
+    receive() external payable {}
 
     function setUp() public {
         vm.warp(1_000_000);
@@ -310,6 +435,265 @@ contract EscrowFoundationTest {
         require(escrow.balance == forcedAmount + AMOUNT, "forced ETH changed credited amount");
     }
 
+    function test_releasePaysSellerAndTransitionsToReleased() public {
+        vm.deal(address(this), AMOUNT);
+        _fund(escrow, AMOUNT);
+        uint256 sellerBalanceBefore = SELLER.balance;
+
+        vm.expectEmit(true, false, false, true, escrow);
+        emit EscrowReleased(SELLER, AMOUNT);
+        _settle(escrow, RELEASE_SELECTOR);
+
+        require(_readStatus(escrow) == 3, "status is not Released");
+        require(SELLER.balance == sellerBalanceBefore + AMOUNT, "seller received wrong amount");
+        require(escrow.balance == 0, "escrow retained credited ETH");
+    }
+
+    function test_refundAtDeadlinePaysBuyerAndTransitionsToRefunded() public {
+        vm.deal(address(this), AMOUNT);
+        _fund(escrow, AMOUNT);
+        vm.warp(deadline);
+
+        vm.expectEmit(true, false, false, true, escrow);
+        emit EscrowRefunded(address(this), AMOUNT);
+        _settle(escrow, REFUND_SELECTOR);
+
+        require(_readStatus(escrow) == 4, "status is not Refunded");
+        require(address(this).balance == AMOUNT, "buyer received wrong amount");
+        require(escrow.balance == 0, "escrow retained credited ETH");
+    }
+
+    function test_refundAfterDeadlinePaysBuyer() public {
+        vm.deal(address(this), AMOUNT);
+        _fund(escrow, AMOUNT);
+        vm.warp(deadline + 1);
+
+        _settle(escrow, REFUND_SELECTOR);
+
+        require(_readStatus(escrow) == 4, "status is not Refunded");
+        require(address(this).balance == AMOUNT, "buyer received wrong amount");
+    }
+
+    function test_revertsWhenRefundingImmediatelyBeforeDeadline() public {
+        vm.deal(address(this), AMOUNT);
+        _fund(escrow, AMOUNT);
+        vm.warp(deadline - 1);
+
+        _assertSettlementError(address(this), REFUND_SELECTOR, 0, DEADLINE_NOT_REACHED);
+    }
+
+    function test_releaseRemainsAvailableAtDeadline() public {
+        vm.deal(address(this), AMOUNT);
+        _fund(escrow, AMOUNT);
+        vm.warp(deadline);
+
+        _settle(escrow, RELEASE_SELECTOR);
+
+        require(_readStatus(escrow) == 3, "status is not Released");
+        require(SELLER.balance == AMOUNT, "seller was not paid");
+    }
+
+    function test_rejectsUnauthorizedSettlementCallers() public {
+        vm.deal(address(this), AMOUNT);
+        _fund(escrow, AMOUNT);
+
+        _assertSettlementError(SELLER, RELEASE_SELECTOR, 0, UNAUTHORIZED);
+        _assertSettlementError(ARBITER, RELEASE_SELECTOR, 0, UNAUTHORIZED);
+        _assertSettlementError(address(0xC0FFEE), RELEASE_SELECTOR, 0, UNAUTHORIZED);
+        _assertSettlementError(SELLER, REFUND_SELECTOR, 0, UNAUTHORIZED);
+        _assertSettlementError(ARBITER, REFUND_SELECTOR, 0, UNAUTHORIZED);
+        _assertSettlementError(address(0xC0FFEE), REFUND_SELECTOR, 0, UNAUTHORIZED);
+    }
+
+    function test_rejectsSettlementFromCreated() public {
+        _assertSettlementError(address(this), RELEASE_SELECTOR, 0, INVALID_STATE);
+        _assertSettlementError(address(this), REFUND_SELECTOR, 0, INVALID_STATE);
+    }
+
+    function test_releasedStateIsTerminal() public {
+        vm.deal(address(this), AMOUNT);
+        _fund(escrow, AMOUNT);
+        _settle(escrow, RELEASE_SELECTOR);
+
+        _assertSettlementError(address(this), RELEASE_SELECTOR, 0, INVALID_STATE);
+        _assertSettlementError(address(this), REFUND_SELECTOR, 0, INVALID_STATE);
+    }
+
+    function test_refundedStateIsTerminal() public {
+        vm.deal(address(this), AMOUNT);
+        _fund(escrow, AMOUNT);
+        vm.warp(deadline);
+        _settle(escrow, REFUND_SELECTOR);
+
+        _assertSettlementError(address(this), RELEASE_SELECTOR, 0, INVALID_STATE);
+        _assertSettlementError(address(this), REFUND_SELECTOR, 0, INVALID_STATE);
+    }
+
+    function test_releaseRejectsValue() public {
+        vm.deal(address(this), AMOUNT + 1 wei);
+        _fund(escrow, AMOUNT);
+
+        _assertSettlementError(address(this), RELEASE_SELECTOR, 1 wei, UNEXPECTED_VALUE);
+    }
+
+    function test_refundRejectsValue() public {
+        vm.deal(address(this), AMOUNT + 1 wei);
+        _fund(escrow, AMOUNT);
+        vm.warp(deadline);
+
+        _assertSettlementError(address(this), REFUND_SELECTOR, 1 wei, UNEXPECTED_VALUE);
+    }
+
+    function test_revertsOnTrailingReleaseCalldata() public {
+        _assertRuntimeError(escrow, abi.encodePacked(RELEASE_SELECTOR, bytes32(0)), 0, INVALID_CALLDATA);
+    }
+
+    function test_revertsOnTrailingRefundCalldata() public {
+        _assertRuntimeError(escrow, abi.encodePacked(REFUND_SELECTOR, bytes32(0)), 0, INVALID_CALLDATA);
+    }
+
+    function test_failedSellerTransferRollsBackAndCanRetry() public {
+        SellerActor seller = new SellerActor();
+        BuyerActor buyer = _deployFundedActorEscrow(address(seller));
+        seller.configure(buyer, true, false);
+        address actorEscrow = buyer.escrow();
+
+        vm.recordLogs();
+        _assertCallError(address(buyer), abi.encodeWithSelector(BuyerActor.release.selector), TRANSFER_FAILED);
+        Vm.Log[] memory failedLogs = vm.getRecordedLogs();
+
+        require(failedLogs.length == 0, "failed release emitted an event");
+        require(_readStatus(actorEscrow) == 1, "failed release changed state");
+        require(actorEscrow.balance == AMOUNT, "failed release changed escrow balance");
+        require(address(seller).balance == 0, "rejecting seller received ETH");
+
+        seller.configure(buyer, false, false);
+        buyer.release();
+
+        require(_readStatus(actorEscrow) == 3, "retry did not release");
+        require(address(seller).balance == AMOUNT, "retry did not pay seller");
+    }
+
+    function test_failedBuyerTransferRollsBackAndCanRetry() public {
+        BuyerActor buyer = _deployFundedActorEscrow(SELLER);
+        address actorEscrow = buyer.escrow();
+        buyer.setRejectPayment(true);
+        vm.warp(deadline);
+
+        vm.recordLogs();
+        _assertCallError(address(buyer), abi.encodeWithSelector(BuyerActor.refundAfterExpiry.selector), TRANSFER_FAILED);
+        Vm.Log[] memory failedLogs = vm.getRecordedLogs();
+
+        require(failedLogs.length == 0, "failed refund emitted an event");
+        require(_readStatus(actorEscrow) == 1, "failed refund changed state");
+        require(actorEscrow.balance == AMOUNT, "failed refund changed escrow balance");
+        require(address(buyer).balance == 0, "rejecting buyer received ETH");
+
+        buyer.setRejectPayment(false);
+        buyer.refundAfterExpiry();
+
+        require(_readStatus(actorEscrow) == 4, "retry did not refund");
+        require(address(buyer).balance == AMOUNT, "retry did not pay buyer");
+    }
+
+    function test_reentrantSellerCannotReleaseTwice() public {
+        SellerActor seller = new SellerActor();
+        BuyerActor buyer = _deployFundedActorEscrow(address(seller));
+        seller.configure(buyer, false, true);
+        address actorEscrow = buyer.escrow();
+
+        vm.recordLogs();
+        buyer.release();
+        Vm.Log[] memory settlementLogs = vm.getRecordedLogs();
+
+        require(settlementLogs.length == 1, "release emitted more than once");
+        require(_readStatus(actorEscrow) == 3, "status is not Released");
+        require(address(seller).balance == AMOUNT, "seller received wrong amount");
+        require(seller.receiveCount() == 1, "seller was paid more than once");
+        require(!buyer.reentrySucceeded(), "seller reentry succeeded");
+        require(buyer.reentryError() == INVALID_STATE, "wrong seller reentry error");
+    }
+
+    function test_reentrantBuyerCannotRefundTwice() public {
+        BuyerActor buyer = _deployFundedActorEscrow(SELLER);
+        address actorEscrow = buyer.escrow();
+        buyer.setReenterRefund(true);
+        vm.warp(deadline);
+
+        vm.recordLogs();
+        buyer.refundAfterExpiry();
+        Vm.Log[] memory settlementLogs = vm.getRecordedLogs();
+
+        require(settlementLogs.length == 1, "refund emitted more than once");
+        require(_readStatus(actorEscrow) == 4, "status is not Refunded");
+        require(address(buyer).balance == AMOUNT, "buyer received wrong amount");
+        require(buyer.receiveCount() == 1, "buyer was paid more than once");
+        require(!buyer.reentrySucceeded(), "buyer reentry succeeded");
+        require(buyer.reentryError() == INVALID_STATE, "wrong buyer reentry error");
+    }
+
+    function test_releasePaysOnlyCreditedAmountWhenEthWasForced() public {
+        uint256 forcedAmount = 0.25 ether;
+        vm.deal(address(this), AMOUNT + forcedAmount);
+        ForceEther forceEther = new ForceEther{value: forcedAmount}();
+        _fund(escrow, AMOUNT);
+        forceEther.sendTo(payable(escrow));
+        uint256 sellerBalanceBefore = SELLER.balance;
+
+        _settle(escrow, RELEASE_SELECTOR);
+
+        require(SELLER.balance == sellerBalanceBefore + AMOUNT, "seller received forced ETH");
+        require(escrow.balance == forcedAmount, "forced ETH did not remain locked");
+        require(_readStatus(escrow) == 3, "status is not Released");
+    }
+
+    function test_refundPaysOnlyCreditedAmountWhenEthWasForced() public {
+        uint256 forcedAmount = 0.25 ether;
+        vm.deal(address(this), AMOUNT + forcedAmount);
+        ForceEther forceEther = new ForceEther{value: forcedAmount}();
+        _fund(escrow, AMOUNT);
+        forceEther.sendTo(payable(escrow));
+        vm.warp(deadline);
+
+        _settle(escrow, REFUND_SELECTOR);
+
+        require(address(this).balance == AMOUNT, "buyer received forced ETH");
+        require(escrow.balance == forcedAmount, "forced ETH did not remain locked");
+        require(_readStatus(escrow) == 4, "status is not Refunded");
+    }
+
+    function testFuzz_settlementPaysOnlyCreditedAmount(
+        uint256 fuzzAmount,
+        uint256 forcedAmount,
+        uint256 deadlineDelta,
+        bool refundToBuyer
+    ) public {
+        fuzzAmount = (fuzzAmount % 1_000 ether) + 1;
+        forcedAmount %= 10 ether;
+        deadlineDelta = (deadlineDelta % 36_500 days) + 1;
+        uint256 fuzzDeadline = block.timestamp + deadlineDelta;
+        address fuzzEscrow = _deploy(abi.encode(SELLER, ARBITER, fuzzAmount, fuzzDeadline), 0);
+
+        vm.deal(address(this), fuzzAmount + forcedAmount);
+        ForceEther forceEther = new ForceEther{value: forcedAmount}();
+        _fund(fuzzEscrow, fuzzAmount);
+        forceEther.sendTo(payable(fuzzEscrow));
+
+        if (refundToBuyer) {
+            vm.warp(fuzzDeadline);
+            _settle(fuzzEscrow, REFUND_SELECTOR);
+            require(address(this).balance == fuzzAmount, "fuzz buyer payout mismatch");
+            require(_readStatus(fuzzEscrow) == 4, "fuzz refund state mismatch");
+        } else {
+            uint256 sellerBalanceBefore = SELLER.balance;
+            _settle(fuzzEscrow, RELEASE_SELECTOR);
+            require(SELLER.balance == sellerBalanceBefore + fuzzAmount, "fuzz seller payout mismatch");
+            require(_readStatus(fuzzEscrow) == 3, "fuzz release state mismatch");
+        }
+
+        require(fuzzEscrow.balance == forcedAmount, "fuzz forced balance mismatch");
+    }
+
     function testFuzz_termsRoundTrip(address fuzzSeller, address fuzzArbiter, uint256 fuzzAmount, uint256 deadlineDelta)
         public
     {
@@ -339,6 +723,43 @@ contract EscrowFoundationTest {
         require(returnedArbiter == fuzzArbiter, "fuzz arbiter mismatch");
         require(returnedAmount == fuzzAmount, "fuzz amount mismatch");
         require(returnedDeadline == fuzzDeadline, "fuzz deadline mismatch");
+    }
+
+    function _deployFundedActorEscrow(address actorSeller) private returns (BuyerActor buyer) {
+        buyer = new BuyerActor();
+        buyer.deploy(creationCode, actorSeller, ARBITER, AMOUNT, deadline);
+        vm.deal(address(buyer), AMOUNT);
+        buyer.fund();
+    }
+
+    function _settle(address target, bytes4 selector) private {
+        (bool success, bytes memory returnData) = target.call(abi.encodePacked(selector));
+
+        require(success, "settlement call reverted");
+        require(returnData.length == 0, "settlement returned data");
+    }
+
+    function _assertSettlementError(address settlementCaller, bytes4 selector, uint256 value, bytes4 expectedError)
+        private
+    {
+        vm.deal(settlementCaller, value + 1 ether);
+        uint256 callerBalanceBefore = settlementCaller.balance;
+        uint256 escrowBalanceBefore = escrow.balance;
+        uint8 statusBefore = _readStatus(escrow);
+
+        vm.prank(settlementCaller);
+        _assertRuntimeError(escrow, abi.encodePacked(selector), value, expectedError);
+
+        require(settlementCaller.balance == callerBalanceBefore, "settlement caller balance changed");
+        require(escrow.balance == escrowBalanceBefore, "settlement escrow balance changed");
+        require(_readStatus(escrow) == statusBefore, "settlement state changed");
+    }
+
+    function _assertCallError(address target, bytes memory callData, bytes4 expectedError) private {
+        (bool success, bytes memory returnData) = target.call(callData);
+
+        require(!success, "invalid actor call succeeded");
+        _assertError(returnData, expectedError);
     }
 
     function _fund(address target, uint256 value) private {

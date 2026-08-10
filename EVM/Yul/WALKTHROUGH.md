@@ -1,7 +1,7 @@
-# Yul Escrow Funding — Local Walkthrough
+# Yul Escrow Ordinary Settlement — Local Walkthrough
 
-This walkthrough presents the immutable-terms foundation and the first storage-backed
-escrow transition.
+This walkthrough presents immutable terms, exact funding, and the two undisputed
+settlement paths.
 
 ## 1. Run the suite
 
@@ -11,52 +11,50 @@ From `EVM/Yul`:
 bash script/test.sh
 ```
 
-The script first compiles the standalone Yul source with `solc` 0.8.36, then Foundry
-deploys the generated creation bytecode and runs the Solidity harness against it.
+The script compiles the standalone Yul source with `solc` 0.8.36. Foundry then deploys
+the generated creation bytecode and exercises it through the Solidity harness.
 
-## 2. Review the agreement terms
+## 2. Review the state machine
 
-Open `smart-contracts/escrow/contract/Escrow.yul`. The creation object reads exactly
-four appended ABI words: seller, arbiter, amount, and deadline. The deploying caller is
-the buyer. Invalid or noncanonical terms revert before runtime deployment.
-
-The constructor patches all five terms into runtime bytecode with `setimmutable`.
-`terms()` reads them with `loadimmutable`, so agreement terms consume no storage slots.
-
-## 3. Review the funding transition
-
-The runtime stores state in slot `0`:
+Open `smart-contracts/escrow/contract/Escrow.yul`. The implemented state flow is:
 
 ```text
-Created (0) -- fund() --> Funded (1)
+Created (0) -- fund() -----------------> Funded (1)
+Funded (1)  -- release() --------------> Released (3, terminal)
+Funded (1)  -- refundAfterExpiry() ----> Refunded (4, terminal)
 ```
 
-`fund()` succeeds only when the caller is the buyer, state is `Created`, the timestamp
-is before the deadline, and call value exactly equals the immutable amount. It stores
-`Funded` before emitting `EscrowFunded(address indexed buyer, uint256 amount)`.
+The buyer can release at any time after funding. A refund is available at and after the
+immutable deadline. Dispute state `2` remains reserved for the next milestone.
 
-`status()` reads slot `0`. `terms()` remains read-only. Both reject ETH, and every
-current function requires canonical four-byte calldata.
+## 3. Review settlement safety
 
-## 4. Review accounting and failure behavior
+Both settlement paths reject ETH, require the immutable buyer, and require `Funded`.
+The runtime stores terminal state before calling the recipient with exactly the immutable
+amount. This ordering prevents an authorized callback from settling twice.
 
-The contract credits `msg.value`, not its total balance. ETH forced into the escrow does
-not change state, relax the exact funding requirement, or increase the credited amount.
-Every rejected funding attempt reverts the value transfer and preserves both balances
-and state.
+If the recipient rejects ETH, `TransferFailed()` reverts the entire operation. EVM
+revert semantics restore `Funded`, restore balances, and discard the event so the buyer
+can retry later.
 
-The custom errors distinguish unauthorized callers, invalid state, incorrect amounts,
-expired deadlines, malformed calldata, unknown selectors, and unexpected value.
+## 4. Review exact accounting
 
-## 5. Review the tests
+Release and refund pay `amount`, never the contract's full balance. ETH forced into the
+escrow remains locked after settlement and cannot produce a second payout.
 
-Open `smart-contracts/escrow/tests/EscrowFoundation.t.sol`. The suite retains all
-constructor, immutable-term, ABI, and fuzz coverage, then adds successful funding,
-event, authorization, value boundary, deadline boundary, repeated-funding, direct ETH,
-forced-ETH, and revert-safety cases.
+Successful release emits `EscrowReleased(address indexed seller, uint256 amount)`.
+Successful refund emits `EscrowRefunded(address indexed buyer, uint256 amount)`.
+
+## 5. Review adversarial tests
+
+Open `smart-contracts/escrow/tests/EscrowFoundation.t.sol`. Dedicated buyer and seller
+actors cover rejecting recipients and authorized callback reentrancy. The suite also
+covers authorization, invalid states, deadline boundaries, malformed calldata,
+nonpayable calls, terminal states, forced ETH, retry behavior, event rollback, and
+fuzzed settlement amounts.
 
 ## 6. Milestone boundary
 
-This milestone deliberately stops at `Funded`. Release, expiry refunds, disputes,
-outbound ETH transfers, failed-recipient handling, and reentrancy tests belong to the
-next transition milestone.
+This milestone deliberately excludes `openDispute()` and arbiter `resolve(bool)`.
+Those transitions will reuse the verified terminal payout mechanism in the next
+milestone.

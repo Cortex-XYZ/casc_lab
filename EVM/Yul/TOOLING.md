@@ -77,22 +77,23 @@ A deployed EVM contract has two related programs:
 
 1. **Creation code** validates the appended constructor words, patches the immutable
    agreement terms into a runtime copy, and returns that runtime during deployment.
-2. **Runtime code** handles `fund()`, `status()`, and `terms()` calls.
+2. **Runtime code** handles funding, ordinary settlement, status, and term queries.
 
 The runtime stores only its state number in storage slot `0`. Buyer, seller, arbiter,
 amount, and deadline remain embedded in deployed bytecode through Yul `setimmutable`
 and `loadimmutable` operations.
 
-## Funding milestone
+## Ordinary settlement milestone
 
 The current implementation proves that:
 
-- standalone Yul compiles and deploys with immutable agreement terms;
-- only the buyer can call `fund()` successfully;
-- funding requires exactly the immutable amount and a timestamp before the deadline;
-- successful funding changes state from `Created` to `Funded` and emits the funded event;
-- direct ETH transfers and malformed, unknown, or value-bearing read-only calls revert;
-- forced ETH does not change state or the credited funding amount; and
+- standalone Yul deploys with immutable agreement terms;
+- only the buyer can fund, release, or reclaim an escrow;
+- release pays exactly the credited amount to the seller;
+- refund becomes available at the deadline and pays exactly the credited amount to the buyer;
+- terminal state is stored before an external payment, preventing authorized reentrancy;
+- rejected payments revert state, balances, and events so settlement can be retried;
+- forced ETH remains outside credited accounting and stays locked after settlement; and
 - the Solidity harness deploys and tests the raw bytecode from `out/Escrow.bin`.
 
-Release, refund, dispute resolution, and outbound ETH transfers are separate milestones.
+Dispute opening and arbiter resolution remain separate milestones.

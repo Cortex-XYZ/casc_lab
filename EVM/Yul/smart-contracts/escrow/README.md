@@ -1,17 +1,22 @@
 # Escrow (Yul)
 
 A standalone-Yul native ETH escrow. The current milestone embeds immutable agreement
-terms and lets the buyer move the escrow from `Created` to `Funded` by depositing the
-exact agreed amount before the deadline.
+terms and supports funding, buyer-authorized release, and buyer refunds at or after the
+deadline.
 
 ## Current interface
 
-- `fund()` accepts exactly the immutable amount from the buyer.
-- `status()` returns `Created` (`0`) or `Funded` (`1`).
+- `fund()` accepts exactly the immutable amount from the buyer before the deadline.
+- `release()` pays exactly the credited amount to the seller.
+- `refundAfterExpiry()` pays exactly the credited amount back to the buyer.
+- `status()` returns `Created` (`0`), `Funded` (`1`), `Released` (`3`), or
+  `Refunded` (`4`).
 - `terms()` returns buyer, seller, arbiter, amount, and deadline.
 
-Release, refund, and dispute transitions are not implemented yet. See `SPEC.md` for the
-complete version-one behavior and security requirements.
+Settlement stores terminal state before transferring ETH. Rejected transfers revert the
+entire operation, while forced ETH remains locked and is never included in a payout.
+Dispute transitions are not implemented yet; see `SPEC.md` for the complete version-one
+behavior.
 
 ## Build and test
 

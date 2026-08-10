@@ -81,10 +81,13 @@ object "Escrow" {
     // The inner object is runtime code. This stage exposes:
     //
     //     fund()
+    //     release()
+    //     refundAfterExpiry()
     //     status() -> uint8
     //     terms()  -> (address, address, address, uint256, uint256)
     //
-    // State is stored in slot 0: Created is 0 and Funded is 1.
+    // State is stored in slot 0: Created is 0, Funded is 1, Released is 3,
+    // and Refunded is 4.
     object "EscrowRuntime" {
         code {
             function revertWith(selector) {
@@ -155,6 +158,73 @@ object "Escrow" {
                 }
 
                 switch selector
+                // bytes4(keccak256("release()"))
+                case 0x86d1a69f {
+                    if iszero(eq(caller(), loadimmutable("buyer"))) {
+                        // Unauthorized()
+                        revertWith(0x82b42900)
+                    }
+
+                    if iszero(eq(sload(0), 1)) {
+                        // InvalidState()
+                        revertWith(0xbaf3f0f7)
+                    }
+
+                    // Set the terminal state before transferring ETH. A failed
+                    // call reverts this write together with the full operation.
+                    sstore(0, 3)
+                    let seller := loadimmutable("seller")
+                    let amount := loadimmutable("amount")
+                    if iszero(call(gas(), seller, amount, 0, 0, 0, 0)) {
+                        // TransferFailed()
+                        revertWith(0x90b8ec18)
+                    }
+
+                    mstore(0, amount)
+                    log2(
+                        0,
+                        0x20,
+                        0xe327b247066bdf32cf2493778e3fce4339b69c1e379a3b0dc780779bf67fe155,
+                        seller
+                    )
+                    return(0, 0)
+                }
+                // bytes4(keccak256("refundAfterExpiry()"))
+                case 0xea44ea80 {
+                    if iszero(eq(caller(), loadimmutable("buyer"))) {
+                        // Unauthorized()
+                        revertWith(0x82b42900)
+                    }
+
+                    if iszero(eq(sload(0), 1)) {
+                        // InvalidState()
+                        revertWith(0xbaf3f0f7)
+                    }
+
+                    if lt(timestamp(), loadimmutable("deadline")) {
+                        // DeadlineNotReached()
+                        revertWith(0x66ec4ee6)
+                    }
+
+                    // Set the terminal state before transferring ETH. A failed
+                    // call reverts this write together with the full operation.
+                    sstore(0, 4)
+                    let buyer := loadimmutable("buyer")
+                    let amount := loadimmutable("amount")
+                    if iszero(call(gas(), buyer, amount, 0, 0, 0, 0)) {
+                        // TransferFailed()
+                        revertWith(0x90b8ec18)
+                    }
+
+                    mstore(0, amount)
+                    log2(
+                        0,
+                        0x20,
+                        0x894ce7cc354d2a39de53f8dab6b0ad8c5ac65641e68aa2154fdb88bcc387e3dd,
+                        buyer
+                    )
+                    return(0, 0)
+                }
                 // bytes4(keccak256("status()"))
                 case 0x200d2ed2 {
                     // ABI values occupy a complete 32-byte word.
