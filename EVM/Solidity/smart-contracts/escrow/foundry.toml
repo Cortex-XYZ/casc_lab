@@ -1,0 +1,29 @@
+[profile.default]
+src = "contract"
+test = "tests"
+out = "out"
+libs = ["lib"]
+
+# Pinned. See SPEC.md section 11.
+# solc 0.8.36 defaults to evm_version = osaka. Do not inherit the default.
+solc = "0.8.36"
+evm_version = "cancun"
+
+optimizer = true
+optimizer_runs = 200          # pinned; recorded in the README
+
+gas_reports = ["*"]
+
+# E17 builds a 10,000 order book in one test. At roughly 150k gas per create that
+# needs about 1.6 billion, and the forge default is 2^30 = 1,073,741,824. This is a
+# test execution budget only. It does not touch any published number.
+gas_limit = 30000000000
+
+[profile.default.fuzz]
+runs = 10000
+seed = "0x1"
+
+[profile.default.invariant]
+runs = 256
+depth = 500
+fail_on_revert = false

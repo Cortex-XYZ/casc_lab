@@ -1,0 +1,7 @@
+# Foundry build artifacts
+out/
+cache/
+broadcast/
+lcov.info
+
+# Dependencies are vendored under lib/ and are committed for reproducible builds.

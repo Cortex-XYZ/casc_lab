@@ -1,0 +1,87 @@
+name: EVM Solidity Escrow CI
+
+# Standard build and test for the Solidity escrow family, the "Test suite with GitHub Actions"
+# deliverable. Scoped to the smart-contracts folder so no other framework folder is affected.
+# The matrix covers each escrow variant; add a folder to the matrix when a new variant lands.
+on:
+  push:
+    paths:
+      - "EVM/Solidity/smart-contracts/**"
+      - ".github/workflows/evm-solidity-escrow-ci.yml"
+  pull_request:
+    paths:
+      - "EVM/Solidity/smart-contracts/**"
+      - ".github/workflows/evm-solidity-escrow-ci.yml"
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        dir: [escrow, deposit-escrow, arbitrated-escrow, conditional-escrow]
+    defaults:
+      run:
+        working-directory: EVM/Solidity/smart-contracts/${{ matrix.dir }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # Pinned to the upstream Foundry named in SPEC.md section 11. Not "stable".
+      - name: Install Foundry v1.7.1
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.7.1
+
+      - name: Show toolchain
+        run: forge --version
+
+      - name: Build
+        run: forge build
+
+      - name: Test
+        run: forge test -vvv
+
+  # Formal verification. Halmos proves the core properties symbolically, for every input
+  # in range rather than a fuzzed sample. See each variant's tests/halmos/README.md.
+  formal:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - dir: escrow
+            contracts: "CascEscrowSymbolic NaiveEscrowSymbolic"
+          - dir: deposit-escrow
+            contracts: "DepositEscrowSymbolic"
+          - dir: arbitrated-escrow
+            contracts: "ArbitratedEscrowSymbolic"
+          - dir: conditional-escrow
+            contracts: "ConditionalEscrowSymbolic"
+    defaults:
+      run:
+        working-directory: EVM/Solidity/smart-contracts/${{ matrix.dir }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Foundry v1.7.1
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.7.1
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # System z3, so the run does not depend on a solver download at test time.
+      - name: Install z3
+        run: sudo apt-get update && sudo apt-get install -y z3
+
+      - name: Install Halmos
+        run: pip install halmos==0.3.3
+
+      - name: Prove properties
+        run: |
+          Z3="$(command -v z3)"
+          for c in ${{ matrix.contracts }}; do
+            halmos --function check --contract "$c" --solver-command "$Z3"
+          done

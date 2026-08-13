@@ -1,0 +1,24 @@
+[profile.default]
+src = "contract"
+test = "tests"
+out = "out"
+libs = ["lib"]
+
+# Pinned to match the base escrow toolchain. See SPEC.md section 11.
+# solc 0.8.36 defaults to evm_version = osaka. Do not inherit the default.
+solc = "0.8.36"
+evm_version = "cancun"
+
+optimizer = true
+optimizer_runs = 200
+
+gas_reports = ["*"]
+
+[profile.default.fuzz]
+runs = 10000
+seed = "0x1"
+
+[profile.default.invariant]
+runs = 256
+depth = 500
+fail_on_revert = false
